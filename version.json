@@ -1,7 +1,7 @@
 {
-  "version": "1.0.10",
-  "notes": "优化视频提取器界面布局，修复按钮文字及序号裁切问题，默认下载位置移至底部极简栏",
-  "sha256": "fa7ef9bce018ae3561d1469ed52789fe13943720870fbdd085bdd50c0b97764d",
+  "version": "1.0.11",
+  "notes": "修复在文件夹内创建提示词时未自动归入当前文件夹的问题，新增弹窗所属文件夹选择与文件夹右键直接新建提示词",
+  "sha256": "622294f8cd945b288b65b1990185271361fd20c48f35e99b7e05bdc3a0989922",
   "download_url": "https://github.com/wellshijian/PromptDock/releases/latest/download/PromptDock.exe",
-  "published_at": "2026-11-19T10:34:22+08:00"
+  "published_at": "2026-12-09T13:00:34+08:00"
 }

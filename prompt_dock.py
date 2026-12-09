@@ -57,7 +57,7 @@ from PySide6.QtWidgets import (
 )
 
 APP_NAME = "PromptDock"
-APP_VERSION = "1.0.10"
+APP_VERSION = "1.0.11"
 GITHUB_REPO = "wellshijian/PromptDock"
 GITHUB_MIRRORS = [
     ("极速 CDN 节点", "https://cdn.gh-proxy.com/"),
@@ -1356,10 +1356,10 @@ class SegmentRow(QWidget):
 
 
 class PromptEditDialog(QDialog):
-    def __init__(self, parent=None, prompt=None, style=""):
+    def __init__(self, parent=None, prompt=None, style="", folders=None, default_folder=""):
         super().__init__(parent)
         self.setWindowTitle("编辑提示词" if prompt else "新增提示词")
-        self.resize(380, 480)
+        self.resize(380, 510)
         self.setStyleSheet(style)
         self.segment_rows = []
 
@@ -1367,6 +1367,20 @@ class PromptEditDialog(QDialog):
         layout.addWidget(QLabel("标题："))
         self.title_edit = QLineEdit(prompt["title"] if prompt else "")
         layout.addWidget(self.title_edit)
+
+        layout.addWidget(QLabel("所属文件夹："))
+        self.folder_combo = QComboBox()
+        self.folder_combo.addItem("未分类", "")
+        folder_list = list(folders or [])
+        target_folder = prompt.get("folder", "") if prompt else (default_folder or "")
+        if target_folder and target_folder not in folder_list:
+            folder_list.append(target_folder)
+        for f in folder_list:
+            self.folder_combo.addItem(f, f)
+        idx = self.folder_combo.findData(target_folder)
+        if idx >= 0:
+            self.folder_combo.setCurrentIndex(idx)
+        layout.addWidget(self.folder_combo)
 
         layout.addWidget(QLabel("提示词内容（可以添加多段，每段单独复制）："))
 
@@ -1433,7 +1447,8 @@ class PromptEditDialog(QDialog):
             c = r.get_values()
             if c:
                 segments.append({"id": str(uuid.uuid4()), "content": c})
-        return title, segments
+        folder = self.folder_combo.currentData() or ""
+        return title, segments, folder
 
 
 # ---------------------------------------------------------------------------
@@ -1509,13 +1524,14 @@ class CloudClient:
 
 
 class QuickCaptureDialog(QDialog):
-    def __init__(self, initial_text="", folders=None, style="", parent=None):
+    def __init__(self, initial_text="", folders=None, style="", default_folder="", parent=None):
         super().__init__(parent)
         self.setWindowTitle("快速收录提示词")
         self.resize(360, 260)
         self.setStyleSheet(style)
         self.setWindowFlags(self.windowFlags() | Qt.WindowStaysOnTopHint)
         self.folders = folders or []
+        self.default_folder = default_folder or ""
         self.result_title = ""
         self.result_content = ""
         self.result_folder = ""
@@ -1537,6 +1553,10 @@ class QuickCaptureDialog(QDialog):
         self.folder_combo.addItem("未分类", "")
         for f in self.folders:
             self.folder_combo.addItem(f, f)
+        if self.default_folder:
+            idx = self.folder_combo.findData(self.default_folder)
+            if idx >= 0:
+                self.folder_combo.setCurrentIndex(idx)
         layout.addWidget(self.folder_combo)
 
         layout.addWidget(QLabel("收录内容："))
@@ -6145,6 +6165,8 @@ class MainWindow(QMainWindow):
             is_pinned = fname in pinned_folders
 
             menu = QMenu(self)
+            add_in_folder_action = menu.addAction("＋  在此文件夹添加提示词")
+            menu.addSeparator()
             rename_action = menu.addAction("重命名文件夹")
             delete_action = menu.addAction("删除文件夹")
             menu.addSeparator()
@@ -6171,7 +6193,9 @@ class MainWindow(QMainWindow):
             move_new_act = move_menu.addAction("新建文件夹...")
 
             action = menu.exec(self.list_widget.viewport().mapToGlobal(pos))
-            if action == rename_action:
+            if action == add_in_folder_action:
+                self.add_prompt(folder=fname)
+            elif action == rename_action:
                 self.rename_folder(fname)
             elif action == delete_action:
                 self.delete_folder(fname)
@@ -6380,7 +6404,9 @@ class MainWindow(QMainWindow):
         name = self._prompt_new_folder_name()
         if name:
             self._ensure_folder(name)
-            self.render_cards()
+            self.active_tab = f"folder:{name}"
+            self._selected_card_row = -1
+            self.render_cards(preserve_scroll=False)
 
     def _show_quick_create_menu(self):
         menu = QMenu(self)
@@ -6700,12 +6726,25 @@ class MainWindow(QMainWindow):
         self.sync_cloud_silently()
 
     # -- 增删改 ---------------------------------------------------------------
-    def add_prompt(self):
-        dlg = PromptEditDialog(self, style=self.current_style())
+    def _current_active_folder(self) -> str:
+        if getattr(self, "active_tab", "").startswith("folder:"):
+            return self.active_tab[len("folder:"):]
+        return ""
+
+    def add_prompt(self, folder=None):
+        default_folder = folder if isinstance(folder, str) else self._current_active_folder()
+        dlg = PromptEditDialog(
+            self,
+            style=self.current_style(),
+            folders=self.get_all_folders(),
+            default_folder=default_folder,
+        )
         if dlg.exec() == QDialog.Accepted:
-            title, segments = dlg.get_values()
+            title, segments, chosen_folder = dlg.get_values()
+            if chosen_folder:
+                self._ensure_folder(chosen_folder)
             self.prompts.append({
-                "id": str(uuid.uuid4()), "title": title, "folder": "",
+                "id": str(uuid.uuid4()), "title": title, "folder": chosen_folder,
                 "pinned": False, "color": CARD_COLOR_DEFAULT, "segments": segments,
                 "updated_at": int(time.time() * 1000), "is_deleted": False,
             })
@@ -6717,11 +6756,19 @@ class MainWindow(QMainWindow):
         target = next((p for p in self.prompts if p["id"] == prompt_id), None)
         if not target:
             return
-        dlg = PromptEditDialog(self, prompt=target, style=self.current_style())
+        dlg = PromptEditDialog(
+            self,
+            prompt=target,
+            style=self.current_style(),
+            folders=self.get_all_folders(),
+        )
         if dlg.exec() == QDialog.Accepted:
-            title, segments = dlg.get_values()
+            title, segments, chosen_folder = dlg.get_values()
+            if chosen_folder:
+                self._ensure_folder(chosen_folder)
             target["title"] = title
             target["segments"] = segments
+            target["folder"] = chosen_folder
             target["updated_at"] = int(time.time() * 1000)
             save_prompts(self.prompts)
             self.render_cards()
@@ -6929,7 +6976,13 @@ class MainWindow(QMainWindow):
 
     def _show_quick_capture_dialog(self):
         text = QApplication.clipboard().text().strip()
-        dlg = QuickCaptureDialog(initial_text=text, folders=self.get_all_folders(), style=self.current_style(), parent=self)
+        dlg = QuickCaptureDialog(
+            initial_text=text,
+            folders=self.get_all_folders(),
+            style=self.current_style(),
+            default_folder=self._current_active_folder(),
+            parent=self,
+        )
         _center_window_on_screen(dlg)
         if dlg.exec() == QDialog.Accepted:
             title, folder, content = dlg.result_title, dlg.result_folder, dlg.result_content
